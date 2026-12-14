@@ -15,4 +15,5 @@ tmp/
 *.pcapng
 *.tsbuildinfo
 .vite/
-config.bat
+
+.env

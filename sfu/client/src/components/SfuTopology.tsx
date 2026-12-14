@@ -37,7 +37,7 @@ export function SfuTopology({
   });
 
   return (
-    <section id="topology-card" className="glass-panel topology-panel card-enter card-delay-4">
+    <section id="topology-card">
       <div className="panel-header topology-header">
         <h2>SFU topology</h2>
         <span className="count-badge" id="topology-link-count">
@@ -85,8 +85,8 @@ export function SfuTopology({
                     width="44"
                     height="28"
                     rx="8"
-                    fill="hsla(205, 55%, 22%, 0.95)"
-                    stroke="hsla(205, 70%, 62%, 0.95)"
+                    fill="hsla(145, 22%, 22%, 0.95)"
+                    stroke="hsla(145, 28%, 62%, 0.95)"
                     strokeWidth="2"
                   />
                   <text x={hub.x} y={hub.y + 4} textAnchor="middle" className="topology-node-label">

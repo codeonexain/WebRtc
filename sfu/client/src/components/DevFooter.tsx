@@ -25,7 +25,7 @@ function CodeChip({ id, label, value }: { id: string; label: string; value: stri
 
 export function DevFooter() {
   return (
-    <footer id="dev-footer" className="dev-footer card-enter card-delay-4">
+    <footer id="dev-footer" className="dev-footer">
       <div className="dev-chips">
         <CodeChip id="chip-token" label="Token" value="POST /token" />
         <CodeChip id="chip-livekit" label="LiveKit" value="ws://127.0.0.1:7880" />

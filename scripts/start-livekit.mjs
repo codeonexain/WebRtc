@@ -1,9 +1,29 @@
 import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+dotenv.config({ path: path.join(repoRoot, '.env') });
 
 /**
  * Starts LiveKit in dev mode via Docker when available, else livekit-server binary.
+ * LIVEKIT_NODE_IP / host from LIVEKIT_URL should be your LAN IP for same‑Wi‑Fi demos.
  */
-// Bind 0.0.0.0 so Docker port-publish reaches the process; node-ip for host clients.
+function resolveNodeIp() {
+  if (process.env.LIVEKIT_NODE_IP?.trim()) return process.env.LIVEKIT_NODE_IP.trim();
+  const url = process.env.LIVEKIT_URL || 'ws://127.0.0.1:7880';
+  try {
+    return new URL(url.replace(/^ws/i, 'http')).hostname || '127.0.0.1';
+  } catch {
+    return '127.0.0.1';
+  }
+}
+
+const nodeIp = resolveNodeIp();
+console.log(`LiveKit node-ip: ${nodeIp}`);
+
+// Bind 0.0.0.0 so Docker port-publish reaches the process; node-ip for clients.
 const dockerArgs = [
   'run',
   '--rm',
@@ -18,7 +38,7 @@ const dockerArgs = [
   '--bind',
   '0.0.0.0',
   '--node-ip',
-  '127.0.0.1',
+  nodeIp,
 ];
 
 function run(command, args) {

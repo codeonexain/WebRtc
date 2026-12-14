@@ -2,6 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
+import basicSsl from '@vitejs/plugin-basic-ssl';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -15,8 +16,9 @@ export default defineConfig(({ mode }) => {
   const sfuPort = Number(env.SFU_PORT || process.env.SFU_PORT || 3001);
 
   return {
-    plugins: [react()],
+    plugins: [react(), basicSsl()],
     server: {
+      host: true,
       port,
       proxy: {
         '/health': `http://127.0.0.1:${sfuPort}`,

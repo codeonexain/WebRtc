@@ -69,33 +69,70 @@ export function sampleFromSnapshots(
   };
 }
 
-function accumulateReport(report: RTCStatsReport, into: StatsSnapshot) {
-  let jitterAdd = 0;
-  let jitterN = 0;
-  report.forEach((stat) => {
-    if (stat.type === 'outbound-rtp' && 'bytesSent' in stat) {
-      into.bytesSent += Number((stat as RTCOutboundRtpStreamStats).bytesSent ?? 0);
-    }
-    if (stat.type === 'inbound-rtp' && 'bytesReceived' in stat) {
-      const inbound = stat as RTCInboundRtpStreamStats;
-      into.bytesReceived += Number(inbound.bytesReceived ?? 0);
-      into.packetsReceived += Number(inbound.packetsReceived ?? 0);
-      into.packetsLost += Number(inbound.packetsLost ?? 0);
-      if (typeof inbound.jitter === 'number') {
-        jitterAdd += inbound.jitter;
-        jitterN += 1;
+/** Aggregate RTCStatsReport entries into a snapshot (same shape as mesh). */
+export function aggregateReports(
+  reports: Iterable<RTCStatsReport>,
+  ts = Date.now(),
+): StatsSnapshot {
+  let bytesSent = 0;
+  let bytesReceived = 0;
+  let packetsReceived = 0;
+  let packetsLost = 0;
+  let rttSeconds = 0;
+  let jitterSeconds = 0;
+  let rttSamples = 0;
+  let jitterSamples = 0;
+
+  for (const report of reports) {
+    report.forEach((stat) => {
+      if (stat.type === 'outbound-rtp' && 'bytesSent' in stat) {
+        bytesSent += Number((stat as RTCOutboundRtpStreamStats).bytesSent ?? 0);
       }
-    }
-    if (stat.type === 'candidate-pair') {
-      const pair = stat as RTCIceCandidatePairStats;
-      if (pair.state === 'succeeded' && typeof pair.currentRoundTripTime === 'number') {
-        into.rttSeconds = Math.max(into.rttSeconds, pair.currentRoundTripTime);
+      if (stat.type === 'inbound-rtp' && 'bytesReceived' in stat) {
+        const inbound = stat as RTCInboundRtpStreamStats;
+        bytesReceived += Number(inbound.bytesReceived ?? 0);
+        packetsReceived += Number(inbound.packetsReceived ?? 0);
+        packetsLost += Number(inbound.packetsLost ?? 0);
+        if (typeof inbound.jitter === 'number') {
+          jitterSeconds += inbound.jitter;
+          jitterSamples += 1;
+        }
       }
-    }
-  });
-  if (jitterN > 0) {
-    into.jitterSeconds += jitterAdd / jitterN;
+      if (stat.type === 'candidate-pair') {
+        const pair = stat as RTCIceCandidatePairStats;
+        if (pair.state === 'succeeded' && typeof pair.currentRoundTripTime === 'number') {
+          rttSeconds += pair.currentRoundTripTime;
+          rttSamples += 1;
+        }
+      }
+    });
   }
+
+  return {
+    bytesSent,
+    bytesReceived,
+    packetsReceived,
+    packetsLost,
+    rttSeconds: rttSamples ? rttSeconds / rttSamples : 0,
+    jitterSeconds: jitterSamples ? jitterSeconds / jitterSamples : 0,
+    ts,
+  };
+}
+
+export async function collectPeerConnectionStats(
+  pcs: Iterable<RTCPeerConnection>,
+  ts = Date.now(),
+): Promise<StatsSnapshot> {
+  const reports: RTCStatsReport[] = [];
+  for (const pc of pcs) {
+    if (pc.connectionState === 'closed') continue;
+    try {
+      reports.push(await pc.getStats());
+    } catch {
+      // ignore closed/failing PCs
+    }
+  }
+  return aggregateReports(reports, ts);
 }
 
 type StatsCapable = {
@@ -105,13 +142,43 @@ type StatsCapable = {
   receiver?: RTCRtpReceiver;
 };
 
-/** Collect WebRTC stats from LiveKit local + remote tracks. */
-export async function collectLiveKitStats(
-  room: Room,
-  ts = Date.now(),
-): Promise<StatsSnapshot> {
-  const snap = emptySnapshot(ts);
-  let jitterBuckets = 0;
+type TransportLike = {
+  getStats?: () => Promise<RTCStatsReport>;
+  pc?: RTCPeerConnection;
+  getConnectionState?: () => RTCPeerConnectionState;
+};
+
+type PcManagerLike = {
+  publisher?: TransportLike;
+  subscriber?: TransportLike;
+};
+
+function getPcManager(room: Room): PcManagerLike | undefined {
+  const engine = (room as unknown as { engine?: { pcManager?: PcManagerLike } }).engine;
+  return engine?.pcManager;
+}
+
+async function collectTransportStats(room: Room, ts: number): Promise<StatsSnapshot | null> {
+  const pcManager = getPcManager(room);
+  if (!pcManager?.publisher?.getStats && !pcManager?.subscriber?.getStats) {
+    return null;
+  }
+
+  const reports: RTCStatsReport[] = [];
+  for (const transport of [pcManager.publisher, pcManager.subscriber]) {
+    if (!transport?.getStats) continue;
+    try {
+      reports.push(await transport.getStats());
+    } catch {
+      // ignore
+    }
+  }
+  if (reports.length === 0) return null;
+  return aggregateReports(reports, ts);
+}
+
+async function collectTrackFallbackStats(room: Room, ts: number): Promise<StatsSnapshot> {
+  const reports: RTCStatsReport[] = [];
 
   for (const pub of room.localParticipant.trackPublications.values()) {
     const track = pub.track as StatsCapable | undefined;
@@ -120,11 +187,7 @@ export async function collectLiveKitStats(
       const report =
         (await track.getSenderStats?.()) ??
         (track.sender ? await track.sender.getStats() : undefined);
-      if (report) {
-        const before = snap.jitterSeconds;
-        accumulateReport(report, snap);
-        if (snap.jitterSeconds !== before) jitterBuckets += 1;
-      }
+      if (report) reports.push(report);
     } catch {
       // ignore
     }
@@ -138,26 +201,55 @@ export async function collectLiveKitStats(
         const report =
           (await track.getReceiverStats?.()) ??
           (track.receiver ? await track.receiver.getStats() : undefined);
-        if (report) {
-          const before = snap.jitterSeconds;
-          accumulateReport(report, snap);
-          if (snap.jitterSeconds !== before) jitterBuckets += 1;
-        }
+        if (report) reports.push(report);
       } catch {
         // ignore
       }
     }
   }
 
-  if (jitterBuckets > 1) {
-    snap.jitterSeconds /= jitterBuckets;
-  }
+  return aggregateReports(reports, ts);
+}
 
-  return snap;
+/** Collect WebRTC stats from LiveKit transports (PC / track APIs as fallback). */
+export async function collectLiveKitStats(
+  room: Room,
+  ts = Date.now(),
+): Promise<StatsSnapshot> {
+  const fromTransport = await collectTransportStats(room, ts);
+  if (fromTransport) return fromTransport;
+
+  const pcs = getLiveKitPeerConnections(room);
+  if (pcs.length > 0) {
+    return collectPeerConnectionStats(pcs, ts);
+  }
+  return collectTrackFallbackStats(room, ts);
 }
 
 export function countLiveKitPcs(room: Room): number {
+  const pcManager = getPcManager(room);
+  if (pcManager) {
+    let n = 0;
+    for (const transport of [pcManager.publisher, pcManager.subscriber]) {
+      if (!transport) continue;
+      const state = transport.getConnectionState?.() ?? transport.pc?.connectionState;
+      if (state && state !== 'closed') n += 1;
+      else if (!state) n += 1;
+    }
+    if (n > 0) return n;
+  }
+
+  const pcs = getLiveKitPeerConnections(room).filter(
+    (pc) => pc.connectionState !== 'closed',
+  );
+  if (pcs.length > 0) return pcs.length;
   return room.state === 'connected' ? 1 : 0;
+}
+
+function pushPc(pcs: RTCPeerConnection[], pc: RTCPeerConnection | undefined | null) {
+  if (pc && !pcs.includes(pc) && pc.connectionState !== 'closed') {
+    pcs.push(pc);
+  }
 }
 
 /** Best-effort publisher/subscriber PCs from LiveKit internals (for uplink caps). */
@@ -165,19 +257,14 @@ export function getLiveKitPeerConnections(room: Room): RTCPeerConnection[] {
   const pcs: RTCPeerConnection[] = [];
   const engine = (room as unknown as { engine?: Record<string, unknown> }).engine;
   if (!engine) return pcs;
-  const pcManager = engine.pcManager as
-    | {
-        publisher?: { pc?: RTCPeerConnection };
-        subscriber?: { pc?: RTCPeerConnection };
-      }
-    | undefined;
-  const publisher =
-    pcManager?.publisher?.pc ??
-    (engine.publisher as { pc?: RTCPeerConnection } | undefined)?.pc;
-  const subscriber =
-    pcManager?.subscriber?.pc ??
-    (engine.subscriber as { pc?: RTCPeerConnection } | undefined)?.pc;
-  if (publisher) pcs.push(publisher);
-  if (subscriber && subscriber !== publisher) pcs.push(subscriber);
+
+  const pcManager = engine.pcManager as PcManagerLike | undefined;
+  pushPc(pcs, pcManager?.publisher?.pc);
+  pushPc(pcs, pcManager?.subscriber?.pc);
+
+  // Older livekit-client layouts
+  pushPc(pcs, (engine.publisher as { pc?: RTCPeerConnection } | undefined)?.pc);
+  pushPc(pcs, (engine.subscriber as { pc?: RTCPeerConnection } | undefined)?.pc);
+
   return pcs;
 }

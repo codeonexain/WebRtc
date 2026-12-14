@@ -123,7 +123,12 @@ export function StatusPanel({ pcCount, remoteCount, stats }: Props) {
   const lastTs = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!stats || stats.ts === lastTs.current) return;
+    if (!stats) {
+      lastTs.current = null;
+      setHistory(EMPTY);
+      return;
+    }
+    if (stats.ts === lastTs.current) return;
     lastTs.current = stats.ts;
     setHistory((h) => ({
       uplink: push(h.uplink, stats.uplinkBitrateBps),
@@ -139,7 +144,7 @@ export function StatusPanel({ pcCount, remoteCount, stats }: Props) {
   const lossPct = (stats?.lossRatio ?? 0) * 100;
 
   return (
-    <section id="stats-card" className="glass-panel card-enter card-delay-2">
+    <section id="stats-card">
       <div className="panel-header">
         <h2>Live stats</h2>
         <span className="refresh-indicator" id="stats-refresh">
