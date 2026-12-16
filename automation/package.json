@@ -13,6 +13,6 @@
     "@webrtc/shared": "0.1.0",
     "dotenv": "^16.4.7",
     "pidusage": "^3.0.2",
-    "puppeteer": "^24.2.0"
+    "puppeteer": "^26.2.0"
   }
 }
